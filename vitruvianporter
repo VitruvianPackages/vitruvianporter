@@ -479,9 +479,13 @@ def debian_entry(port, work, version, suffix):
 	if os.path.isdir(os.path.join(port.path, "patches")):
 		shutil.copytree(os.path.join(port.path, "patches"),
 			os.path.join(work, "port", "patches"))
-	if os.path.exists(os.path.join(port.path, "rules.diff")):
-		shutil.copy(os.path.join(port.path, "rules.diff"),
-			os.path.join(work, "port"))
+	# A rules-trixie.diff next to rules.diff replaces it for the trixie source, whose
+	# debian/ differs from the testing one.
+	rules = os.path.join(port.path, "rules.diff")
+	if suffix and os.path.exists(os.path.join(port.path, "rules-trixie.diff")):
+		rules = os.path.join(port.path, "rules-trixie.diff")
+	if os.path.exists(rules):
+		shutil.copy(rules, os.path.join(work, "port", "rules.diff"))
 	text = open(os.path.join(port.debian, "changelog")).read()
 	entry = text.split("\n -- ", 1)
 	if len(entry) != 2:
