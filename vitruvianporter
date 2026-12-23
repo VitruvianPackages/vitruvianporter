@@ -248,8 +248,28 @@ def check_port(port):
 
 # ---- the build root ---------------------------------------------------
 
-def image(suite, arch):
+def image(suite, arch, cross=None):
+	if cross:
+		return "vitruvianporter/buildroot:%s-%s-cross-%s" % (suite, arch, cross)
 	return "vitruvianporter/buildroot:%s-%s" % (suite, arch)
+
+
+# Cross build root: the native image plus a cross toolchain and a target
+# sysroot, unpacked from the target packages without running them.
+CROSS_TRIPLET = {"arm64": "aarch64-linux-gnu", "arm": "arm-linux-gnueabihf"}
+CROSS_DOCKERFILE = """\
+FROM {base}
+RUN apt-get update && apt-get install -y --no-install-recommends \\
+	gcc-{triplet} g++-{triplet} binutils-{triplet} pkgconf \\
+ && dpkg --add-architecture {arch} && apt-get update \\
+ && : > /tmp/status && mkdir -p /tmp/debs /opt/sysroot-{arch} \\
+ && apt-get install -y --no-install-recommends --download-only \\
+	-o APT::Architecture={arch} -o APT::Architectures={arch} \\
+	-o Dir::State::status=/tmp/status -o Dir::Cache::archives=/tmp/debs \\
+	-o Debug::NoLocking=1 libc6-dev libstdc++-14-dev vos vos-dev \\
+ && for d in /tmp/debs/*.deb; do dpkg -x $d /opt/sysroot-{arch}; done \\
+ && rm -rf /tmp/debs /var/lib/apt/lists/*
+"""
 
 
 DOCKERFILE = """\
@@ -331,9 +351,23 @@ def native_env(**extra):
 	return env
 
 
+def bootstrap_cross(args):
+	if args.cross not in CROSS_TRIPLET:
+		die("unknown cross target " + args.cross)
+	with tempfile.TemporaryDirectory() as ctx:
+		with open(os.path.join(ctx, "Dockerfile"), "w") as f:
+			f.write(CROSS_DOCKERFILE.format(
+				base=image(args.suite, "amd64"), arch=args.cross,
+				triplet=CROSS_TRIPLET[args.cross]))
+		run(["docker", "build", "-t",
+			image(args.suite, "amd64", args.cross), ctx])
+
+
 def bootstrap(args):
 	if args.suite not in SUITES:
 		die("unknown suite " + args.suite)
+	if args.cross:
+		return bootstrap_cross(args)
 	if args.native:
 		check_native(args, install=True)
 		extra = " ".join(os.path.abspath(d) for d in args.extra_deb or [])
@@ -422,13 +456,28 @@ else
 	SRC=$SRCDIR
 fi
 cd "$SRC"
+if [ -n "$CROSS_ARCH" ]; then
+	# Cross build: the engine takes TARGET_ARCH/SYSROOT/CROSS_COMPILE from
+	# the environment and finds vos.pc inside the sysroot.
+	export TARGET_ARCH=$CROSS_ARCH SYSROOT=/opt/sysroot-$CROSS_ARCH
+	export CROSS_COMPILE=$CROSS_TRIPLET-
+	export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
+	export PKG_CONFIG_PATH=$SYSROOT/usr/share/pkgconfig
+	export DEB_BUILD_OPTIONS="${DEB_BUILD_OPTIONS:+$DEB_BUILD_OPTIONS }nocheck"
+	BUILDFLAGS="-a$CROSS_ARCH -d"
+	# The sysroot is not in the dpkg database, so shlibdeps cannot resolve the
+	# target libraries; binaries are checked with file/readelf instead.
+	mkdir -p /tmp/crossbin && printf '#!/bin/sh\nexit 0\n' > /tmp/crossbin/dpkg-shlibdeps
+	chmod +x /tmp/crossbin/dpkg-shlibdeps
+	export PATH=/tmp/crossbin:$PATH
+fi
 if [ "$(id -u)" = 0 ]; then
 	mk-build-deps -i -r -t 'apt-get -y --no-install-recommends --allow-downgrades' debian/control
 elif ! dpkg-checkbuilddeps; then
 	echo "build dependencies missing: install them, or run as root" >&2
 	exit 1
 fi
-dpkg-buildpackage -us -uc -b
+dpkg-buildpackage -us -uc -b $BUILDFLAGS
 cd ..
 cp ./*.deb "$OUT"/
 chown "$HOST_UID:$HOST_GID" "$OUT"/*.deb
@@ -508,6 +557,10 @@ def build_port(port, args, out):
 	work = tempfile.mkdtemp(prefix=port.name + ".", dir=args.work)
 	env = {"HOST_UID": str(os.getuid()), "HOST_GID": str(os.getgid())}
 	script = BUILD_SCRIPT
+	cross = getattr(args, "cross", None)
+	if cross:
+		env["CROSS_ARCH"] = cross
+		env["CROSS_TRIPLET"] = CROSS_TRIPLET[cross]
 	if port.kind == "git":
 		env["SRCDIR"] = fetch_git(port, work, lane(args.suite))
 	elif port.kind == "repack":
@@ -532,11 +585,14 @@ def build_port(port, args, out):
 				stdout=logf, stderr=subprocess.STDOUT).returncode
 		else:
 			env.update(WORK="/work", OUT="/out")
+			mounts = [a for m in getattr(args, "extra_file", None) or []
+				for a in ("-v", os.path.abspath(m.split(":")[0]) + ":" +
+				m.split(":")[1] + ":ro")]
 			flags = [a for k, v in sorted(env.items()) for a in ("-e", k + "=" + v)]
 			rc = subprocess.run(["docker", "run", "--rm",
 				"--platform", "linux/" + args.arch,
-				"-v", work + ":/work", "-v", out + ":/out"] + flags +
-				[image(args.suite, args.arch), "bash", "-c", script],
+				"-v", work + ":/work", "-v", out + ":/out"] + mounts + flags +
+				[image(args.suite, args.arch, cross), "bash", "-c", script],
 				stdout=logf, stderr=subprocess.STDOUT).returncode
 	if args.native:
 		if not args.keep:
@@ -544,7 +600,7 @@ def build_port(port, args, out):
 	elif not args.keep:
 		# The container writes as root; it removes its own files.
 		subprocess.run(["docker", "run", "--rm", "-v", work + ":/work",
-			image(args.suite, args.arch), "find", "/work", "-mindepth", "1",
+			image(args.suite, args.arch, cross), "find", "/work", "-mindepth", "1",
 			"-delete"], capture_output=True)
 		shutil.rmtree(work, ignore_errors=True)
 	return rc == 0, log
@@ -587,6 +643,9 @@ def main():
 		help="leave the V\\OS repository out; vos-dev and dh-vos "
 		"come from --extra-deb")
 
+	b.add_argument("--cross", metavar="ARCH",
+		help="build the cross build root for ARCH (arm64, arm) on this machine")
+
 	for name, helptext in (("build", "build ports"), ("check", "lint ports")):
 		p = sub.add_parser(name, help=helptext)
 		p.add_argument("ports", nargs="*")
@@ -596,6 +655,10 @@ def main():
 			p.add_argument("--work", default=os.path.join(CACHE, "work"))
 			p.add_argument("--keep", action="store_true",
 				help="keep the work tree")
+			p.add_argument("--cross", metavar="ARCH",
+				help="cross-build for ARCH (arm64, arm) in the cross build root")
+			p.add_argument("--extra-file", action="append", metavar="SRC:DST",
+				help="mount SRC read-only at DST in the build container")
 
 	sub.add_parser("list", help="list ports in build order")
 	args = ap.parse_args()
