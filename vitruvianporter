@@ -14,7 +14,6 @@ import sys
 import tempfile
 
 REPO = "https://repo.v-os.dev"
-REPO_KEY = REPO + "/repo-key.asc"
 SUITES = {
 	"trixie": "trixie",
 	"stable-nightly": "trixie",
@@ -115,7 +114,7 @@ class Port:
 		elif self.kind == "repack":
 			self.source = self.fields["repack"]
 			self.build_depends, self.binaries = [], [self.source]
-			self.version = self.fields["version"] + "vos1"
+			self.version = self.fields["version"] + "vosN"
 			self.upstream = self.fields["version"]
 			return
 		else:
@@ -372,7 +371,7 @@ def bootstrap(args):
 		check_native(args, install=True)
 		extra = " ".join(os.path.abspath(d) for d in args.extra_deb or [])
 		run(["bash", "-c", NATIVE_SETUP], env=native_env(TOOLS=TOOLS,
-			REPO=REPO, REPO_KEY=REPO_KEY, SUITE=args.suite, EXTRA=extra,
+			REPO=args.repo, REPO_KEY=args.repo + "/repo-key.asc", SUITE=args.suite, EXTRA=extra,
 			NO_REPO="1" if args.no_repo else ""))
 		return
 	with tempfile.TemporaryDirectory() as ctx:
@@ -380,8 +379,8 @@ def bootstrap(args):
 		for deb in args.extra_deb or []:
 			shutil.copy(deb, os.path.join(ctx, "extra"))
 		with open(os.path.join(ctx, "Dockerfile"), "w") as f:
-			repo = "" if args.no_repo else DOCKER_REPO.format(key=REPO_KEY,
-				repo=REPO, suite=args.suite)
+			repo = "" if args.no_repo else DOCKER_REPO.format(
+				key=args.repo + "/repo-key.asc", repo=args.repo, suite=args.suite)
 			f.write(DOCKERFILE.format(base=SUITES[args.suite], repo=repo,
 				tools=TOOLS))
 		run(["docker", "build", "--pull", "--platform", "linux/" + args.arch,
@@ -492,7 +491,7 @@ cd "$WORK"
 apt-get download -qq "$REPACK_PKG=$REPACK_VERSION"
 dpkg-deb -R ./*.deb pkg
 C=pkg/DEBIAN/control
-sed -i "s/^Version: .*/Version: ${REPACK_VERSION}vos1${REPACK_LANE}/" $C
+sed -i "s/^Version: .*/Version: ${REPACK_VERSION}vos${REPACK_REV}${REPACK_LANE}/" $C
 if grep -q '^Recommends:' $C; then
 	sed -i "s/^Recommends: .*/&, $REPACK_RECOMMENDS/" $C
 else
@@ -569,6 +568,9 @@ def build_port(port, args, out):
 		env["REPACK_VERSION"] = port.debian_version(SUITES[args.suite])
 		env["REPACK_RECOMMENDS"] = port.fields["recommends"]
 		env["REPACK_LANE"] = lane(args.suite)
+		# Same vosN rule as built ports, so a change to the port (an abi:
+		# bump included) gives a version apt upgrades to.
+		env["REPACK_REV"] = str(revision(port, 1))
 	else:
 		version = port.debian_version(SUITES[args.suite])
 		debian_entry(port, work, version, lane(args.suite))
@@ -632,6 +634,9 @@ def main():
 		"VITRUVIANPORTS", "."), help="ports tree (default: . or $VITRUVIANPORTS)")
 	ap.add_argument("--suite", default="testing-nightly")
 	ap.add_argument("--arch", default="amd64")
+	ap.add_argument("--repo", default=os.environ.get("VOS_REPO", REPO),
+		help="V\\OS repository the build root uses (default: %s or $VOS_REPO)"
+		% REPO)
 	ap.add_argument("--native", action="store_true",
 		help="use this machine as the build root instead of Docker")
 	sub = ap.add_subparsers(dest="cmd", required=True)
