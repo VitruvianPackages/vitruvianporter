@@ -320,6 +320,8 @@ if [ -n "$EXTRA" ]; then apt-get install -y $EXTRA; fi
 # vos brings its own vitruvian.sources; two entries for the repo conflict on
 # Signed-By, so drop ours before apt reads the sources again
 if [ -f /etc/apt/sources.list.d/vitruvian.sources ]; then rm -f /etc/apt/sources.list.d/vitruvian.list; fi
+# nexus-dkms (pulled by vos) needs kernel headers on disk before it unpacks
+apt-get install -y linux-headers-$(dpkg --print-architecture)
 apt-get install -y vos-dev dh-vos
 if [ -f /etc/apt/sources.list.d/vitruvian.sources ]; then rm -f /etc/apt/sources.list.d/vitruvian.list; fi
 apt-get clean
