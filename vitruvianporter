@@ -24,7 +24,7 @@ SUITES = {
 TOOLS = ("ca-certificates curl gpg build-essential debhelper devscripts equivs "
 	"fakeroot dpkg-dev attr git quilt")
 PORT_KEYS = {"git", "commit", "subdir", "debian", "version", "version-trixie",
-	"dsc", "sha256", "skip-trixie", "repack", "recommends"}
+	"dsc", "sha256", "skip-trixie", "manual", "repack", "recommends"}
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME",
 	os.path.expanduser("~/.cache")), "vitruvianporter")
 
@@ -147,6 +147,11 @@ class Port:
 				return k
 		return "debian"
 
+	@property
+	def manual(self):
+		# Too big for the regular lanes: built only when named.
+		return self.fields.get("manual") in ("yes", "true")
+
 	def skipped(self, base):
 		return self.fields.get("skip-" + base) in ("yes", "true")
 
@@ -181,7 +186,7 @@ def find_ports(tree):
 
 def select(ports, names, everything):
 	if everything:
-		return order(ports, list(ports))
+		return order(ports, [n for n in ports if not ports[n].manual])
 	missing = [n for n in names if n not in ports]
 	if missing:
 		die("no such port: " + ", ".join(missing))
@@ -703,7 +708,7 @@ def main():
 	for name, why in sorted(broken.items()):
 		print("%s: error: unreadable port: %s" % (name, why), file=sys.stderr)
 	if args.cmd == "list":
-		for p in order(ports, list(ports)):
+		for p in order(ports, [n for n in ports if not ports[n].manual]):
 			print("%-24s %-7s %s" % (p.name, p.kind, p.version))
 	elif args.cmd == "check":
 		bad = 0
