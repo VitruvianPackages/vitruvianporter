@@ -238,8 +238,10 @@ def check_port(port):
 					re.search(r"setfattr|apps_attrs", text):
 				errors.append("%s: restores attributes itself; dh-vos does" % rel)
 			if fn == "rules" and port.kind == "git":
-				if re.search(r"override_dh_(shlibdeps|strip|dwz)", text):
-					errors.append("rules: overrides a step dh-vos owns")
+				for m in re.finditer(r"^override_dh_(shlibdeps|strip|dwz)\s*:.*\n((?:\t.*\n?)*)", text, re.M):
+					# extending the step (calling it with extra options) is fine; replacing it is not
+					if not re.search(r"\bdh_%s\b" % m.group(1), m.group(2)):
+						errors.append("rules: overrides a step dh-vos owns")
 				if "--with vos" not in text and "--with=vos" not in text:
 					warnings.append("rules: dh is not run --with vos")
 	return errors, warnings
