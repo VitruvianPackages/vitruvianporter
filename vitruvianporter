@@ -24,7 +24,7 @@ SUITES = {
 TOOLS = ("ca-certificates curl gpg build-essential debhelper devscripts equivs "
 	"fakeroot dpkg-dev attr git quilt")
 PORT_KEYS = {"git", "commit", "subdir", "debian", "version", "version-trixie",
-	"skip-trixie", "repack", "recommends"}
+	"dsc", "sha256", "skip-trixie", "repack", "recommends"}
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME",
 	os.path.expanduser("~/.cache")), "vitruvianporter")
 
@@ -52,7 +52,7 @@ def read_port_yaml(path):
 			line = line.split("#", 1)[0].strip()
 			if not line:
 				continue
-			m = re.match(r"^([a-z-]+):\s*(\S.*)$", line)
+			m = re.match(r"^([a-z0-9-]+):\s*(\S.*)$", line)
 			if not m or m.group(1) not in PORT_KEYS:
 				raise PortError("%s:%d: expected one of %s" % (path, n,
 					", ".join(sorted(PORT_KEYS))))
@@ -64,6 +64,17 @@ def read_port_yaml(path):
 		raise PortError("%s: git needs commit" % path)
 	if ("debian" in fields or "repack" in fields) and "version" not in fields:
 		raise PortError("%s: debian and repack need version" % path)
+	if "dsc" in fields:
+		if "debian" not in fields or "sha256" not in fields:
+			raise PortError("%s: dsc needs debian and sha256" % path)
+		if not fields["dsc"].startswith("https://") or \
+				not fields["dsc"].endswith("_%s.dsc" % fields["version"].split(":")[-1]):
+			raise PortError("%s: dsc: not an https URL to the %s .dsc"
+				% (path, fields["version"]))
+		if not re.fullmatch(r"[0-9a-f]{64}", fields["sha256"]):
+			raise PortError("%s: sha256: not a sha256" % path)
+		if "version-trixie" in fields:
+			raise PortError("%s: dsc pins one source for every base" % path)
 	if "repack" in fields and "recommends" not in fields:
 		raise PortError("%s: repack needs recommends" % path)
 	return fields
@@ -442,7 +453,15 @@ if [ "$(id -u)" = 0 ]; then
 fi
 cd "$WORK"
 if [ -n "$DEBIAN_SOURCE" ]; then
-	apt-get source -qq --only-source "$DEBIAN_SOURCE=$DEBIAN_VERSION"
+	if [ -n "$DEBIAN_DSC" ]; then
+		# A source the base does not carry, pinned by the hash of its .dsc;
+		# the .dsc pins the tarballs and dpkg-source checks them.
+		dget -q -d -u "$DEBIAN_DSC"
+		echo "$DEBIAN_DSC_SHA256  ${DEBIAN_DSC##*/}" | sha256sum -c --quiet
+		dpkg-source -x "${DEBIAN_DSC##*/}"
+	else
+		apt-get source -qq --only-source "$DEBIAN_SOURCE=$DEBIAN_VERSION"
+	fi
 	SRC=$(find . -mindepth 1 -maxdepth 1 -type d ! -name port | head -1)
 	if [ -d port/patches ]; then
 		mkdir -p "$SRC/debian/patches"
@@ -580,6 +599,11 @@ def build_port(port, args, out):
 		debian_entry(port, work, version, lane(args.suite))
 		env["DEBIAN_SOURCE"] = port.fields["debian"]
 		env["DEBIAN_VERSION"] = version
+		if "dsc" in port.fields:
+			env["DEBIAN_DSC"] = port.fields["dsc"]
+			env["DEBIAN_DSC_SHA256"] = port.fields["sha256"]
+	if os.environ.get("DEB_BUILD_OPTIONS"):
+		env["DEB_BUILD_OPTIONS"] = os.environ["DEB_BUILD_OPTIONS"]
 	log = os.path.join(out, "logs", port.name + ".log")
 	with open(log, "w") as logf:
 		if args.native:
