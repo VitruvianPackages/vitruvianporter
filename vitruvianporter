@@ -549,7 +549,8 @@ def revision(port, floor):
 		return floor
 	if git("rev-parse", "--is-shallow-repository") != "false":
 		die("%s: shallow clone, the vos revision cannot be counted" % port.name)
-	return max(floor, int(git("rev-list", "--count", "HEAD", "--", ".")))
+	# REBUILD at the top of the ports tree bumps every port at once (an ABI change)
+	return max(floor, int(git("rev-list", "--count", "HEAD", "--", ".", ":/REBUILD")))
 
 
 def debian_entry(port, work, version, suffix):
@@ -597,8 +598,8 @@ def build_port(port, args, out):
 		env["REPACK_VERSION"] = port.debian_version(SUITES[args.suite])
 		env["REPACK_RECOMMENDS"] = port.fields["recommends"]
 		env["REPACK_LANE"] = lane(args.suite)
-		# Same vosN rule as built ports, so a change to the port (an abi:
-		# bump included) gives a version apt upgrades to.
+		# Same vosN rule as built ports, so a change to the port (or to
+		# REBUILD) gives a version apt upgrades to.
 		env["REPACK_REV"] = str(revision(port, 1))
 	else:
 		version = port.debian_version(SUITES[args.suite])
